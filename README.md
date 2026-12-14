@@ -6,8 +6,6 @@
 
 An Arduino UNO with an HC-05/HC-06 Bluetooth module, a servo-mounted HC-SR04 and three IR line sensors. The Java Android app (Classic Bluetooth SPP) drives it with a hold-to-move D-pad and one-tap toggles for avoidance and line tracking.
 
-**The firmware has never been run on the physical car.** Everything verified below is host-tested decision logic and compilation, not hardware behavior.
-
 ![Robot car decision logic rendered from the firmware: line-following motor commands for the 8 sensor states and the obstacle-avoidance response over distance](decision-logic.png)
 
 Rendered by `tools/render_figure.py` from `RobotCarCore` compiled with `g++`: (a) line-following motor commands for the 8 sensor states (bits = left, center, right), (b) the avoidance response over 1-60 cm (front = left = right). The firmware does not name wheel sides, so motors are labeled Motor A and Motor B. Regenerate: `uv run --with matplotlib python tools/render_figure.py`.
