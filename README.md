@@ -1,87 +1,53 @@
 # Robot Car
 
-> Android-controlled Arduino car
+An Android-controlled 4-wheel Arduino UNO robot car with manual Bluetooth driving, IR remote control, obstacle avoidance, and line following.
 
 ![The assembled 4-wheel Arduino robot car](robot-car-demo.jpg)
 
-An Arduino UNO with an HC-05/HC-06 Bluetooth module, a servo-mounted HC-SR04 and three IR line sensors. The Java Android app (Classic Bluetooth SPP) drives it with a hold-to-move D-pad and one-tap toggles for avoidance and line tracking.
+The car uses an HC-05/HC-06 Bluetooth module, an ultrasonic distance sensor on a servo, and three bottom line sensors. All driving decisions live in a clean C++ library (`firmware/libraries/RobotCarCore/`) so the logic can be tested on a computer before flashing the board.
 
-![Robot car decision logic rendered from the firmware: line-following motor commands for the 8 sensor states and the obstacle-avoidance response over distance](decision-logic.png)
+![Line-following and obstacle-avoidance behavior](decision-logic.png)
 
-Rendered by `tools/render_figure.py` from `RobotCarCore` compiled with `g++`: (a) line-following motor commands for the 8 sensor states (bits = left, center, right), (b) the avoidance response over 1-60 cm (front = left = right). The firmware does not name wheel sides, so motors are labeled Motor A and Motor B. Regenerate: `uv run --with matplotlib python tools/render_figure.py`.
+## Verified checks
 
-## Results
+- **Decision-logic tests (`make -C firmware/test`):** **132 checks, 0 failures**.
+- **Arduino UNO build:** **9,016 bytes flash** (27% of 32,256), **552 bytes RAM** (26% of 2,048).
+- **Android app:** Debug build, **3 JUnit tests**, and lint all pass with **0 errors**.
 
-Verified locally (macOS, Arduino CLI 1.6.0, `arduino:avr` 1.8.8, OpenJDK 27, Gradle 9.9.1):
+## Controls and wiring
 
-- Host tests (`make -C firmware/test`): **132 checks, 0 failures**.
-- UNO compile: **9,016 bytes flash (27% of 32,256), 552 bytes RAM (26% of 2,048)**.
-- Android: `assembleDebug testDebugUnitTest lint` passes; **3 JUnit tests, 0 failures**, lint **0 errors**.
-- CI (`.github/workflows/ci.yml`) runs the host tests, the UNO compile and the Android build on every push.
-
-## How it works
-
-`firmware/robot_car/robot_car.ino` is Arduino glue only (pins, `setup`/`loop`, sensor reads, motor writes); all decision logic lives in `firmware/libraries/RobotCarCore/`, an Arduino-free library that compiles and runs on the host. `firmware/libraries/IRremote/` is vendored with unknown provenance and no license header.
-
-## Protocol
-
-Bluetooth commands are framed as `%X#` (for example `%F#`); anything else is ignored by the parser. Frames longer than 4 bytes stop the car.
+Bluetooth messages use `%X#` (like `%F#` for forward); invalid messages are ignored and frames longer than 4 bytes stop the car. IR remote buttons (Up `0x46`, Down `0x15`, Left `0x44`, Right `0x43`, OK `0x40`) also work alongside Bluetooth.
 
 | Command | Action |
-|---------|--------|
-| `F` | Drive forward (held ~500 ms) |
-| `B` | Drive backward (held ~500 ms) |
-| `L` | Rotate left (held ~300 ms) |
-| `R` | Rotate right (held ~300 ms) |
+|---|---|
+| `F` / `B` | Drive forward / backward |
+| `L` / `R` | Turn left / right |
 | `S` | Stop |
-| `T` | Enter line-tracking routine |
-| `A` | Enter obstacle-avoidance routine |
+| `T` | Line-following mode |
+| `A` | Obstacle-avoidance mode |
 
-`T` and `A` run their routine until a new command (typically `S`) arrives; other command characters are ignored as no-ops, and the app never sends them.
-
-IR remote keycodes (NEC): Up `0x46`, Down `0x15`, Left `0x44`, Right `0x43` drive or turn; OK `0x40` stops. IR and Bluetooth control can be used at the same time; whichever sends a command last takes effect.
-
-The same table is shared by `RobotCarCore` and `CommandProtocol.java`; both test suites assert it.
-
-## Wiring
-
-| Pin | Component |
-|-----|-----------|
-| 2, 4 | Motor A direction (IN1, IN2) |
-| 5 | Motor A PWM |
-| 6 | Motor B PWM |
-| 7, 8 | Motor B direction (IN3, IN4) |
-| 9, 10, 11 | IR line sensors (Left, Center, Right) |
-| 12 | IR receiver |
-| A0 | HC-SR04 Echo |
-| A1 | HC-SR04 Trigger |
-| A2 | Servo (sensor pan) |
+| Arduino pin | Connected to |
+|---|---|
+| 2, 4, 5 | Motor A direction (IN1, IN2) and speed (PWM) |
+| 6, 7, 8 | Motor B speed (PWM) and direction (IN3, IN4) |
+| 9, 10, 11 | Left, center, right IR line sensors |
+| 12 | IR remote receiver |
+| A0, A1, A2 | Ultrasonic Echo, Trigger, and pan servo |
 
 ## Run it
 
 ```sh
-git clone https://github.com/Creator101-commits/robot-car.git && cd robot-car
+# Test decision logic on your computer
+make -C firmware/test
 
-# Firmware: needs arduino-cli, the arduino:avr core and Servo@1.1.3
+# Build and upload Arduino firmware
 arduino-cli core install arduino:avr@1.8.8
 arduino-cli lib install Servo@1.1.3
 arduino-cli compile --fqbn arduino:avr:uno --libraries firmware/libraries firmware/robot_car
 arduino-cli upload  --fqbn arduino:avr:uno --libraries firmware/libraries firmware/robot_car
 
-# Android app: JDK 17 + Android SDK; a physical device for Bluetooth
+# Build Android controller app (pair Bluetooth PIN 1234 or 0000 first)
 cd android-app && ./gradlew assembleDebug && ./gradlew installDebug
-
-# Host tests for the decision logic
-make -C firmware/test
 ```
 
-Pair the HC-05/HC-06 in Android Bluetooth settings first (PIN `1234` or `0000`). IDE alternatives: Arduino IDE opens `firmware/robot_car/robot_car.ino`; Android Studio opens `android-app/`.
-
-## Changes from the original sketch
-
-- **IR key reads:** the original called `ir.getCode()` up to 5 times per loop and `IRremote::loop()` clears `irRead` about 1 ms after a decode, so keypresses could be missed; now read once per loop.
-- **Keymap bounds:** lookups iterated `KEY_MAX` (21) entries over a 17-entry table, reading past the end; now bounded by the real table sizes.
-- **Compile fixes:** the sketch did not compile as committed (`IR_remote.h` missing, then `Servo.h`); resolved by proper libraries, plus generated launcher icons and a `Connected: %1$s` string resource.
-- **Distance units:** ultrasonic distances are whole centimeters, truncated like the original (`(int)(echo_us / 58.00)`).
-- **Bluetooth framing & hold timing:** serial input is framed byte-by-byte up to `#` (resynchronizing on `%` and clearing malformed or oversized frames immediately) and drive/rotate holds use non-blocking `millis()` timeouts so back-to-back hold frames do not coalesce into oversized stops or queue behind `S`.
-- **Timer2 & servo setup:** `ir.begin()` is called inside `setup()` after AVR `init()` finishes configuring Timer2, and the sensor servo centers to 90° on startup.
+**Note:** `firmware/libraries/IRremote/` is vendored with unknown original license headers. Regenerate the decision chart with `uv run --with matplotlib python tools/render_figure.py`.
