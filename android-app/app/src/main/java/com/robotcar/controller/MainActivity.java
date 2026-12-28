@@ -22,25 +22,32 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
 
     // SPP UUID for HC-05 / HC-06
     private static final UUID BT_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private static final int  PERM_REQUEST_CODE  = 100;
-    // How often (ms) to re-send a direction command while a button is held
-    private static final long REPEAT_INTERVAL_MS = 320L;
+    // Shorter than the firmware's 300 ms rotate / 500 ms drive hold timeouts
+    // so held buttons refresh continuously without stalling.
+    private static final long REPEAT_INTERVAL_MS = 200L;
 
-    private BluetoothAdapter btAdapter;
-    private BluetoothSocket  btSocket;
-    private OutputStream     outStream;
-    private boolean          connected = false;
+    private final ExecutorService btExecutor = Executors.newSingleThreadExecutor();
+
+    private BluetoothAdapter         btAdapter;
+    private volatile BluetoothSocket btSocket;
+    private volatile OutputStream    outStream;
+    private volatile boolean         connected = false;
+    private volatile boolean         destroyed = false;
 
     // null = manual, 'A' = avoidance, 'T' = tracking
     private Character activeMode = null;
@@ -82,8 +89,10 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
-        super.onDestroy();
+        destroyed = true;
         doDisconnect();
+        btExecutor.shutdown();
+        super.onDestroy();
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -222,16 +231,28 @@ public class MainActivity extends AppCompatActivity {
         tvStatus.setTextColor(ContextCompat.getColor(this, R.color.status_connecting));
         btnConnect.setEnabled(false);
 
-        new Thread(() -> {
+        if (btExecutor.isShutdown()) return;
+
+        btExecutor.execute(() -> {
+            BluetoothSocket sock = null;
             try {
-                BluetoothSocket sock = device.createRfcommSocketToServiceRecord(BT_UUID);
+                sock = device.createRfcommSocketToServiceRecord(BT_UUID);
                 sock.connect();
+
+                if (destroyed) {
+                    closeQuietly(sock);
+                    return;
+                }
 
                 btSocket  = sock;
                 outStream = sock.getOutputStream();
                 connected = true;
 
                 runOnUiThread(() -> {
+                    if (destroyed || isFinishing()) {
+                        doDisconnect();
+                        return;
+                    }
                     tvStatus.setText(getString(R.string.status_connected_named, deviceName));
                     tvStatus.setTextColor(ContextCompat.getColor(this, R.color.status_connected));
                     btnConnect.setText(getString(R.string.btn_disconnect));
@@ -240,7 +261,9 @@ public class MainActivity extends AppCompatActivity {
                 });
 
             } catch (IOException e) {
+                closeQuietly(sock);
                 runOnUiThread(() -> {
+                    if (destroyed || isFinishing()) return;
                     tvStatus.setText(getString(R.string.status_disconnected));
                     tvStatus.setTextColor(ContextCompat.getColor(this, R.color.status_disconnected));
                     btnConnect.setEnabled(true);
@@ -251,49 +274,69 @@ public class MainActivity extends AppCompatActivity {
                     ).show();
                 });
             }
-        }).start();
+        });
     }
 
-    // Stops the car, closes the socket, resets UI
+    // Stops the car, closes the socket on the I/O executor, resets UI
     private void doDisconnect() {
         cancelRepeat();
-        transmit(CommandProtocol.STOP);
-
-        try {
-            if (outStream != null) outStream.close();
-            if (btSocket  != null) btSocket.close();
-        } catch (IOException ignored) {}
-
-        outStream  = null;
-        btSocket   = null;
+        final boolean wasConnected = connected;
         connected  = false;
         activeMode = null;
 
         tvStatus.setText(getString(R.string.status_disconnected));
         tvStatus.setTextColor(ContextCompat.getColor(this, R.color.status_disconnected));
         btnConnect.setText(getString(R.string.btn_connect));
+        btnConnect.setEnabled(true);
 
         setControlsEnabled(false);
         refreshModeButtons();
+
+        if (btExecutor.isShutdown()) return;
+
+        btExecutor.execute(() -> {
+            OutputStream stream = outStream;
+            BluetoothSocket sock = btSocket;
+            outStream = null;
+            btSocket  = null;
+
+            if (wasConnected && stream != null) {
+                try {
+                    stream.write(CommandProtocol.STOP.getBytes(StandardCharsets.US_ASCII));
+                    stream.flush();
+                } catch (IOException ignored) {}
+            }
+            closeQuietly(stream);
+            closeQuietly(sock);
+        });
     }
 
     // Sends a command to the Arduino over Bluetooth (format: %X#)
     private void transmit(String cmd) {
-        if (!connected) return;
+        if (!connected || btExecutor.isShutdown()) return;
 
-        new Thread(() -> {
+        btExecutor.execute(() -> {
+            OutputStream stream = outStream;
+            if (!connected || stream == null) return;
             try {
-                if (outStream != null) {
-                    outStream.write(cmd.getBytes(StandardCharsets.US_ASCII));
-                    outStream.flush();
-                }
+                stream.write(cmd.getBytes(StandardCharsets.US_ASCII));
+                stream.flush();
             } catch (IOException e) {
                 runOnUiThread(() -> {
-                    Toast.makeText(this, getString(R.string.toast_lost), Toast.LENGTH_SHORT).show();
-                    doDisconnect();
+                    if (connected && !destroyed && !isFinishing()) {
+                        Toast.makeText(this, getString(R.string.toast_lost), Toast.LENGTH_SHORT).show();
+                        doDisconnect();
+                    }
                 });
             }
-        }).start();
+        });
+    }
+
+    private static void closeQuietly(Closeable c) {
+        if (c == null) return;
+        try {
+            c.close();
+        } catch (IOException ignored) {}
     }
 
     private void setControlsEnabled(boolean enabled) {
@@ -341,7 +384,7 @@ public class MainActivity extends AppCompatActivity {
             if (!allGranted) {
                 Toast.makeText(
                     this,
-                    "Bluetooth permission is required to control the car.",
+                    getString(R.string.toast_permission_required),
                     Toast.LENGTH_LONG
                 ).show();
             }

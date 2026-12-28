@@ -93,6 +93,22 @@ constexpr size_t kBtMaxLen = 4;
 
 BtMessage parse_bt_message(const char* data, size_t len);
 
+// Incremental byte-by-byte framer for serial Bluetooth input. Stops at '#'
+// so concatenated frames ("%F#%S#") never coalesce into a single kTooLong
+// buffer, resynchronizes on '%' to discard leading noise or truncated frames,
+// and resets after emitting a frame so malformed or oversized input cannot
+// stall or busy-loop the caller.
+struct BtFrameBuffer {
+    char data[kBtMaxLen + 1];
+    size_t len;
+};
+
+void bt_frame_reset(BtFrameBuffer& buf);
+
+// Feeds one byte. Returns true when a complete, malformed, or oversized
+// frame is ready in `out` (in which case `buf` is already reset).
+bool bt_feed_byte(BtFrameBuffer& buf, char ch, BtMessage& out);
+
 // F/B/L/R/S are one-shot: the sketch clears the buffer after dispatch.
 // T/A re-run every loop while the buffer persists; Z and unknown commands
 // leave the buffer untouched as well.

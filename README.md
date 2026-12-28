@@ -12,10 +12,10 @@ Rendered by `tools/render_figure.py` from `RobotCarCore` compiled with `g++`: (a
 
 ## Results
 
-Verified locally (macOS, Arduino CLI 1.5.1, `arduino:avr` 1.8.8, JDK 17, Gradle 9.9.1):
+Verified locally (macOS, Arduino CLI 1.6.0, `arduino:avr` 1.8.8, OpenJDK 27, Gradle 9.9.1):
 
-- Host tests (`make -C firmware/test`): **112 checks, 0 failures**.
-- UNO compile: **9,124 bytes flash (28% of 32,256), 551 bytes RAM (26% of 2,048)**.
+- Host tests (`make -C firmware/test`): **132 checks, 0 failures**.
+- UNO compile: **9,016 bytes flash (27% of 32,256), 552 bytes RAM (26% of 2,048)**.
 - Android: `assembleDebug testDebugUnitTest lint` passes; **3 JUnit tests, 0 failures**, lint **0 errors**.
 - CI (`.github/workflows/ci.yml`) runs the host tests, the UNO compile and the Android build on every push.
 
@@ -37,7 +37,7 @@ Bluetooth commands are framed as `%X#` (for example `%F#`); anything else is ign
 | `T` | Enter line-tracking routine |
 | `A` | Enter obstacle-avoidance routine |
 
-`T` and `A` run their routine until a new command (typically `S`) arrives; other command characters parse as no-ops that leave the buffer in place, and the app never sends them.
+`T` and `A` run their routine until a new command (typically `S`) arrives; other command characters are ignored as no-ops, and the app never sends them.
 
 IR remote keycodes (NEC): Up `0x46`, Down `0x15`, Left `0x44`, Right `0x43` drive or turn; OK `0x40` stops. IR and Bluetooth control can be used at the same time; whichever sends a command last takes effect.
 
@@ -83,3 +83,5 @@ Pair the HC-05/HC-06 in Android Bluetooth settings first (PIN `1234` or `0000`).
 - **Keymap bounds:** lookups iterated `KEY_MAX` (21) entries over a 17-entry table, reading past the end; now bounded by the real table sizes.
 - **Compile fixes:** the sketch did not compile as committed (`IR_remote.h` missing, then `Servo.h`); resolved by proper libraries, plus generated launcher icons and a `Connected: %1$s` string resource.
 - **Distance units:** ultrasonic distances are whole centimeters, truncated like the original (`(int)(echo_us / 58.00)`).
+- **Bluetooth framing & hold timing:** serial input is framed byte-by-byte up to `#` (resynchronizing on `%` and clearing malformed or oversized frames immediately) and drive/rotate holds use non-blocking `millis()` timeouts so back-to-back hold frames do not coalesce into oversized stops or queue behind `S`.
+- **Timer2 & servo setup:** `ir.begin()` is called inside `setup()` after AVR `init()` finishes configuring Timer2, and the sensor servo centers to 90° on startup.

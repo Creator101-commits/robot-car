@@ -27,6 +27,7 @@
     <string name="toast_no_paired">No paired devices found.\nPlease pair your HC-05 / HC-06 in Android Bluetooth Settings first.</string>
     <string name="toast_connect_failed">Connection failed</string>
     <string name="toast_lost">Bluetooth connection lost</string>
+    <string name="toast_permission_required">Bluetooth permission is required to control the car.</string>
 
     <!-- Content descriptions for accessibility -->
     <string name="cd_forward">Move forward</string>

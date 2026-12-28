@@ -59,12 +59,65 @@ static void test_bt_framing() {
   // 5+ chars is rejected and stopped by the caller.
   CHECK(parse("%FABC").kind == BtFrameKind::kTooLong);
   CHECK(parse("%FABC").kind != BtFrameKind::kCommand);
-  // Missing markers are malformed and leave the buffer untouched.
+  // Missing markers are malformed.
   CHECK(parse("F#").kind == BtFrameKind::kMalformed);
   CHECK(parse("%F").kind == BtFrameKind::kMalformed);
   CHECK(parse("abc").kind == BtFrameKind::kMalformed);
   CHECK(parse("%").kind == BtFrameKind::kMalformed);
   CHECK(parse("#").kind == BtFrameKind::kMalformed);
+}
+
+static int feed_all(BtFrameBuffer& buf, const char* stream, BtMessage* out,
+                    int max_out) {
+  int count = 0;
+  for (size_t i = 0; stream[i] != '\0'; ++i) {
+    BtMessage msg{BtFrameKind::kEmpty, '\0'};
+    if (bt_feed_byte(buf, stream[i], msg) && count < max_out) {
+      out[count++] = msg;
+    }
+  }
+  return count;
+}
+
+static void test_bt_stream_framing() {
+  BtFrameBuffer buf{};
+  bt_frame_reset(buf);
+  BtMessage msgs[8];
+
+  // Back-to-back frames do not coalesce into kTooLong.
+  int n = feed_all(buf, "%F#%F#%S#", msgs, 8);
+  CHECK(n == 3);
+  CHECK(msgs[0].kind == BtFrameKind::kCommand && msgs[0].command == 'F');
+  CHECK(msgs[1].kind == BtFrameKind::kCommand && msgs[1].command == 'F');
+  CHECK(msgs[2].kind == BtFrameKind::kCommand && msgs[2].command == 'S');
+  CHECK(buf.len == 0);
+
+  // Leading noise and truncated frames resynchronize on '%'.
+  n = feed_all(buf, "\r\n%B#%L%R#", msgs, 8);
+  CHECK(n == 2);
+  CHECK(msgs[0].kind == BtFrameKind::kCommand && msgs[0].command == 'B');
+  CHECK(msgs[1].kind == BtFrameKind::kCommand && msgs[1].command == 'R');
+  CHECK(buf.len == 0);
+
+  // Malformed frames emit kMalformed and clear the buffer immediately.
+  n = feed_all(buf, "abc#%A#", msgs, 8);
+  CHECK(n == 2);
+  CHECK(msgs[0].kind == BtFrameKind::kMalformed);
+  CHECK(msgs[1].kind == BtFrameKind::kCommand && msgs[1].command == 'A');
+  CHECK(buf.len == 0);
+
+  // Oversized streams emit kTooLong, reset, and still accept later frames.
+  n = feed_all(buf, "%FABC%T#", msgs, 8);
+  CHECK(n == 2);
+  CHECK(msgs[0].kind == BtFrameKind::kTooLong);
+  CHECK(msgs[1].kind == BtFrameKind::kCommand && msgs[1].command == 'T');
+  CHECK(buf.len == 0);
+
+  // 4-byte valid frames still parse up to kBtMaxLen.
+  n = feed_all(buf, "%FJ#", msgs, 8);
+  CHECK(n == 1);
+  CHECK(msgs[0].kind == BtFrameKind::kCommand && msgs[0].command == 'F');
+  CHECK(buf.len == 0);
 }
 
 // --- Bluetooth dispatch ---------------------------------------------------
@@ -238,6 +291,7 @@ static void test_pins() {
 
 int main() {
   test_bt_framing();
+  test_bt_stream_framing();
   test_bt_dispatch();
   test_line_follow();
   test_avoidance();

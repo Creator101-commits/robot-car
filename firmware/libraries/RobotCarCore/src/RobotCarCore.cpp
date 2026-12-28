@@ -44,6 +44,33 @@ BtMessage parse_bt_message(const char* data, size_t len) {
     return {BtFrameKind::kMalformed, '\0'};
 }
 
+void bt_frame_reset(BtFrameBuffer& buf) {
+    buf.len = 0;
+}
+
+bool bt_feed_byte(BtFrameBuffer& buf, char ch, BtMessage& out) {
+    if (buf.len > kBtMaxLen) {
+        buf.len = 0;
+    }
+    if (ch == '%') {
+        buf.data[0] = '%';
+        buf.len = 1;
+        return false;
+    }
+    buf.data[buf.len++] = ch;
+    if (ch == '#') {
+        out = parse_bt_message(buf.data, buf.len);
+        buf.len = 0;
+        return true;
+    }
+    if (buf.len > kBtMaxLen) {
+        out = {BtFrameKind::kTooLong, '\0'};
+        buf.len = 0;
+        return true;
+    }
+    return false;
+}
+
 bool bt_consumes_message(char command) {
     switch (command) {
         case 'F':

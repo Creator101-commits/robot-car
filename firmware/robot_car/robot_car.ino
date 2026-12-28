@@ -12,8 +12,11 @@ using namespace robotcar;
 IRremote ir(pins::kIrReceiver);
 Servo servo_A2;
 
-String BT_value;
-String BT_value_temp;
+BtFrameBuffer bt_rx = {{0}, 0};
+char active_mode = '\0';
+bool bt_holding = false;
+unsigned long bt_hold_start_ms = 0;
+unsigned long bt_hold_duration_ms = 0;
 IrState ir_state{' ', false};
 
 void Move_Forward(int car_speed) {
@@ -128,22 +131,68 @@ void Ultrasonic_Avoidance() {
   }
 }
 
+void handle_bt_message(BtMessage msg) {
+  if (msg.kind == BtFrameKind::kTooLong) {
+    active_mode = '\0';
+    bt_holding = false;
+    STOP();
+    return;
+  }
+  if (msg.kind != BtFrameKind::kCommand) {
+    return;
+  }
+  if (ir_preempt_for_frame(ir_state)) {
+    STOP();
+  }
+  switch (msg.command) {
+    case 'F':
+    case 'B':
+    case 'L':
+    case 'R':
+      active_mode = '\0';
+      apply_motor(bt_one_shot(msg.command));
+      bt_holding = true;
+      bt_hold_start_ms = millis();
+      bt_hold_duration_ms = (msg.command == 'F' || msg.command == 'B')
+                                ? kBtDriveHoldMs
+                                : kBtRotateHoldMs;
+      break;
+    case 'T':
+    case 'A':
+      bt_holding = false;
+      active_mode = msg.command;
+      break;
+    case 'S':
+      active_mode = '\0';
+      bt_holding = false;
+      STOP();
+      break;
+    default:
+      break;
+  }
+}
+
 void ir_remote_control() {
   MotorCommand pending = ir_execute_pending(ir_state);
-  if (pending.action == MotorAction::kStop) {
-    STOP();
-  } else if (pending.action != MotorAction::kNone) {
-    apply_motor(pending);
-    delay(kIrPulseMs);
-    STOP();
+  if (pending.action != MotorAction::kNone) {
+    active_mode = '\0';
+    bt_holding = false;
+    if (pending.action == MotorAction::kStop) {
+      STOP();
+    } else {
+      apply_motor(pending);
+      delay(kIrPulseMs);
+      STOP();
+    }
   }
   ir_note_keycode(ir_state, (uint8_t)ir.getCode());
 }
 
 void setup() {
   Serial.begin(9600);
-  BT_value = "";
-  BT_value_temp = "";
+  bt_frame_reset(bt_rx);
+  active_mode = '\0';
+  bt_holding = false;
   ir_state.pending = ' ';
   ir_state.armed = false;
   pinMode(pins::kLineLeft, INPUT);
@@ -155,59 +204,35 @@ void setup() {
   pinMode(pins::kMotorDirB2, OUTPUT);
   pinMode(pins::kUltrasonicTrig, OUTPUT);
   pinMode(pins::kUltrasonicEcho, INPUT);
+  STOP();
+  // Re-initialize Timer2 after AVR init() finishes so the IR ISR fires.
+  pinMode(pins::kIrReceiver, INPUT);
+  ir.begin();
   servo_A2.attach(pins::kServo);
+  servo_A2.write(90);
 }
 
 void loop() {
-  while (true) {
-    while (Serial.available() > 0) {
-      BT_value_temp = BT_value_temp + ((char)(Serial.read()));
-      delay(2);
-      if (Serial.available() == 0) {
-        BT_value = BT_value_temp;
-        BT_value_temp = "";
-      }
+  while (Serial.available() > 0) {
+    BtMessage msg;
+    if (bt_feed_byte(bt_rx, (char)Serial.read(), msg)) {
+      handle_bt_message(msg);
+      break;
     }
-    if (BT_value.length() > 0) {
-      Serial.println(BT_value);
-      Serial.println(BT_value.length());
-      BtMessage msg = parse_bt_message(BT_value.c_str(), BT_value.length());
-      if (msg.kind == BtFrameKind::kTooLong) {
-        BT_value = "";
-        STOP();
-      } else if (msg.kind == BtFrameKind::kCommand) {
-        if (ir_preempt_for_frame(ir_state)) {
-          STOP();
-        }
-        switch (msg.command) {
-          case 'F':
-          case 'B':
-          case 'L':
-          case 'R': {
-            MotorCommand cmd = bt_one_shot(msg.command);
-            apply_motor(cmd);
-            delay((msg.command == 'F' || msg.command == 'B') ? kBtDriveHoldMs
-                                                               : kBtRotateHoldMs);
-            BT_value = "";
-            break;
-          }
-          case 'T':
-            Infrared_Tracing();
-            break;
-          case 'S':
-            BT_value = "";
-            STOP();
-            break;
-          case 'A':
-            Ultrasonic_Avoidance();
-            break;
-          default:
-            break;
-        }
-      }
-    } else {
+  }
+
+  if (active_mode == 'T') {
+    Infrared_Tracing();
+  } else if (active_mode == 'A') {
+    Ultrasonic_Avoidance();
+  } else if (bt_holding) {
+    if ((unsigned long)(millis() - bt_hold_start_ms) >= bt_hold_duration_ms) {
+      bt_holding = false;
       STOP();
     }
-    ir_remote_control();
+  } else {
+    STOP();
   }
+
+  ir_remote_control();
 }
